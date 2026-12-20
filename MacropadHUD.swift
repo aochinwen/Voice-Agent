@@ -475,6 +475,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     var hasPositionedInitial = false
 
     // Floating bubbles (no app window chrome!)
+    let mainStack = NSStackView()
     let headerPill = LiquidBubbleView(cornerRadius: 14, tint: NSColor(white: 0.10, alpha: 0.45), border: NSColor(white: 1.0, alpha: 0.20))
     let micDot = NSView()
     let micBadge = NSTextField(labelWithString: "READY")
@@ -632,7 +633,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         root.autoresizingMask = [.width, .height]
         panel.contentView = root
 
-        let stack = NSStackView()
+        let stack = mainStack
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -941,7 +942,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         resizeWindowToFit(animated: true)
     }
 
+    func setChatOrder(userBelowAgent: Bool) {
+        guard let youIdx = mainStack.arrangedSubviews.firstIndex(of: youBubble),
+              let respIdx = mainStack.arrangedSubviews.firstIndex(of: responseBubble) else { return }
+        if userBelowAgent && youIdx < respIdx {
+            // Order: [Previous Agent Response] -> [Latest User Message] -> [Reply Input]
+            mainStack.removeArrangedSubview(youBubble)
+            let newRespIdx = mainStack.arrangedSubviews.firstIndex(of: responseBubble) ?? 0
+            mainStack.insertArrangedSubview(youBubble, at: newRespIdx + 1)
+        } else if !userBelowAgent && respIdx < youIdx {
+            // Order: [User Message] -> [New Agent Response] -> [Reply Input]
+            mainStack.removeArrangedSubview(responseBubble)
+            let newYouIdx = mainStack.arrangedSubviews.firstIndex(of: youBubble) ?? 0
+            mainStack.insertArrangedSubview(responseBubble, at: newYouIdx + 1)
+        }
+    }
+
     func setYouText(_ text: String, animate: Bool) {
+        if animate { setChatOrder(userBelowAgent: true) }
         let attr = NSMutableAttributedString(
             string: "YOU  ",
             attributes: [
@@ -1219,7 +1237,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
                         .backgroundColor: codeBg
                     ]))
                 } else if token.hasPrefix("**") && token.hasSuffix("**") && token.count >= 4 {
-                    let inner = String(token.dropFirst(2).dropLast(2))
+                    let inner = String(token.dropFirst(2).dropLast(2)).replacingOccurrences(of: "`", with: "")
                     target.append(NSAttributedString(string: inner, attributes: [
                         .font: boldFont,
                         .foregroundColor: NSColor.white
@@ -1273,6 +1291,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     }
 
     func setResponseText(_ text: String, animate: Bool) {
+        if animate { setChatOrder(userBelowAgent: false) }
         responseView.textStorage?.setAttributedString(renderMarkdown(text))
         updateResponseHeight(animated: animate)
         if animate {
