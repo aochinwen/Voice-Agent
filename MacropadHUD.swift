@@ -19,6 +19,7 @@ struct ButtonCfg: Codable {
 struct AppConfig: Codable {
     var armed: Bool?
     var autoDictate: Bool?
+    var windowAnchor: String?
     var agentStatus: String?
     var lastUserMessage: String?
     var lastAgentResponse: String?
@@ -134,13 +135,17 @@ class ReplyTextView: NSTextView {
             onImagePaste?(img)
             return
         }
-        // 2. Copied image file URL from Finder
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           let first = urls.first,
-           ["png", "jpg", "jpeg", "webp", "gif", "heic", "tiff"].contains(first.pathExtension.lowercased()),
-           let img = NSImage(contentsOf: first) {
-            onImagePaste?(img)
-            return
+        // 2. Copied image file URL(s) from Finder
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+            var pastedAny = false
+            for u in urls {
+                if ["png", "jpg", "jpeg", "webp", "gif", "heic", "tiff"].contains(u.pathExtension.lowercased()),
+                   let img = NSImage(contentsOf: u) {
+                    onImagePaste?(img)
+                    pastedAny = true
+                }
+            }
+            if pastedAny { return }
         }
         super.paste(sender)
     }
@@ -459,12 +464,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     var armedMenuItem: NSMenuItem!
     var autoDictateMenuItem: NSMenuItem!
     var pinMenuItem: NSMenuItem!
+    var anchorMenuItems: [String: NSMenuItem] = [:]
     var panel: HUDPanel!
     let sse = SSEClient()
     let speech = SpeechController()
 
-    var config = AppConfig(armed: true, autoDictate: false, agentStatus: "idle", lastUserMessage: "", lastAgentResponse: "", buttons: [])
+    var config = AppConfig(armed: true, autoDictate: false, windowAnchor: "bottom-right", agentStatus: "idle", lastUserMessage: "", lastAgentResponse: "", buttons: [])
     var isPinned = true
+    var windowAnchor = "bottom-right"
+    var hasPositionedInitial = false
 
     // Floating bubbles (no app window chrome!)
     let headerPill = LiquidBubbleView(cornerRadius: 14, tint: NSColor(white: 0.10, alpha: 0.45), border: NSColor(white: 1.0, alpha: 0.20))
@@ -489,10 +497,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     var desiredRespH: CGFloat = 70
 
     let replyBubble = LiquidBubbleView(cornerRadius: 18, tint: NSColor(white: 0.10, alpha: 0.56), border: NSColor(white: 1.0, alpha: 0.28))
+    let attachScroll = NSScrollView()
     let attachBar = NSStackView()
-    let attachThumb = NSImageView()
-    let attachLabel = NSTextField(labelWithString: "Image attached")
-    var attachedImagePath: String? = nil
+    var attachedImages: [(id: String, path: String, image: NSImage, label: String)] = []
     let replyScroll = NSScrollView()
     let replyView = ReplyTextView()
     var replyHeightConstraint: NSLayoutConstraint?
@@ -570,6 +577,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         pinMenuItem = NSMenuItem(title: "Pin on Top", action: #selector(togglePin), keyEquivalent: "p")
         pinMenuItem.state = .on
         menu.addItem(pinMenuItem)
+
+        let posItem = NSMenuItem(title: "Starting Position", action: nil, keyEquivalent: "")
+        let posMenu = NSMenu(title: "Starting Position")
+        for (key, title) in [("top-left", "Top Left"), ("top-right", "Top Right"), ("bottom-left", "Bottom Left"), ("bottom-right", "Bottom Right")] {
+            let mi = NSMenuItem(title: title, action: #selector(selectAnchor(_:)), keyEquivalent: "")
+            mi.representedObject = key
+            mi.state = (key == windowAnchor) ? .on : .off
+            posMenu.addItem(mi)
+            anchorMenuItems[key] = mi
+        }
+        posItem.submenu = posMenu
+        menu.addItem(posItem)
+
         menu.addItem(NSMenuItem.separator())
         armedMenuItem = NSMenuItem(title: "Hardware Buttons Armed", action: #selector(toggleArmed), keyEquivalent: "")
         armedMenuItem.state = .on
@@ -804,41 +824,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         replyOuter.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 6)
         replyOuter.translatesAutoresizingMaskIntoConstraints = false
 
-        // Image attachment preview bar (hidden until an image is pasted/attached)
+        // Multi-image attachment thumbnail strip (hidden until >=1 image is pasted/attached)
+        attachScroll.hasHorizontalScroller = true
+        attachScroll.hasVerticalScroller = false
+        attachScroll.autohidesScrollers = true
+        attachScroll.drawsBackground = false
+        attachScroll.translatesAutoresizingMaskIntoConstraints = false
+        attachScroll.isHidden = true
+        attachScroll.heightAnchor.constraint(equalToConstant: 56).isActive = true
+
         attachBar.orientation = .horizontal
         attachBar.alignment = .centerY
         attachBar.spacing = 8
-        attachBar.isHidden = true
-
-        attachThumb.imageScaling = .scaleProportionallyUpOrDown
-        attachThumb.wantsLayer = true
-        attachThumb.layer?.cornerRadius = 6
-        attachThumb.layer?.masksToBounds = true
-        attachThumb.layer?.borderWidth = 0.75
-        attachThumb.layer?.borderColor = NSColor(white: 1.0, alpha: 0.25).cgColor
-        attachThumb.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            attachThumb.widthAnchor.constraint(equalToConstant: 44),
-            attachThumb.heightAnchor.constraint(equalToConstant: 44)
-        ])
-
-        attachLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
-        attachLabel.textColor = NSColor(white: 0.88, alpha: 0.92)
-
-        let attachSpacer = NSView()
-        attachSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let clearAttachBtn = NSButton(title: "✕", target: self, action: #selector(clearAttachment))
-        clearAttachBtn.isBordered = false
-        clearAttachBtn.font = .systemFont(ofSize: 11, weight: .bold)
-        clearAttachBtn.contentTintColor = NSColor(white: 0.8, alpha: 0.85)
-        clearAttachBtn.toolTip = "Remove attached image"
-
-        attachBar.addArrangedSubview(attachThumb)
-        attachBar.addArrangedSubview(attachLabel)
-        attachBar.addArrangedSubview(attachSpacer)
-        attachBar.addArrangedSubview(clearAttachBtn)
-        replyOuter.addArrangedSubview(attachBar)
+        attachBar.edgeInsets = NSEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
+        attachBar.translatesAutoresizingMaskIntoConstraints = false
+        attachScroll.documentView = attachBar
+        replyOuter.addArrangedSubview(attachScroll)
 
         let replyRow = NSStackView()
         replyRow.orientation = .horizontal
@@ -912,7 +913,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
             replyOuter.trailingAnchor.constraint(equalTo: replyBubble.trailingAnchor),
             replyOuter.topAnchor.constraint(equalTo: replyBubble.topAnchor),
             replyOuter.bottomAnchor.constraint(equalTo: replyBubble.bottomAnchor),
-            attachBar.widthAnchor.constraint(equalTo: replyOuter.widthAnchor, constant: -14),
+            attachScroll.widthAnchor.constraint(equalTo: replyOuter.widthAnchor, constant: -14),
             replyRow.widthAnchor.constraint(equalTo: replyOuter.widthAnchor, constant: -14)
         ])
         stack.addArrangedSubview(replyBubble)
@@ -1006,18 +1007,55 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         if triggerWindowResize { resizeWindowToFit(animated: animated) }
     }
 
+    func snapToAnchor(_ anchor: String, animated: Bool) {
+        guard let vis = NSScreen.main?.visibleFrame else { return }
+        let pad: CGFloat = 20
+        var f = panel.frame
+        switch anchor {
+        case "top-left":
+            f.origin.x = vis.minX + pad
+            f.origin.y = vis.maxY - f.height - pad
+        case "top-right":
+            f.origin.x = vis.maxX - f.width - pad
+            f.origin.y = vis.maxY - f.height - pad
+        case "bottom-left":
+            f.origin.x = vis.minX + pad
+            f.origin.y = vis.minY + pad
+        default: // bottom-right
+            f.origin.x = vis.maxX - f.width - pad
+            f.origin.y = vis.minY + pad
+        }
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.25
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.panel.animator().setFrame(f, display: true)
+            }
+        } else {
+            panel.setFrame(f, display: true)
+        }
+    }
+
     func resizeWindowToFit(animated: Bool) {
         let issueH: CGFloat = issueBanner.isHidden ? 0 : 36
-        let attachH: CGFloat = attachBar.isHidden ? 0 : 50
+        let attachH: CGFloat = attachScroll.isHidden ? 0 : 62
         let totalH = 12 + 28 + issueH + 8 + desiredYouH + 8 + desiredRespH + 8 + (desiredReplyH + 12 + attachH) + 14
         let screenMax = (NSScreen.main?.visibleFrame.height ?? 900) - 48
         let desiredH = min(screenMax, max(180, ceil(totalH)))
         var f = panel.frame
-        if abs(desiredH - f.height) < 1.5 { return }
+        let delta = desiredH - f.height
+        if abs(delta) < 1.5 { return }
         f.size.height = desiredH
+        if windowAnchor.hasPrefix("top-") {
+            // Keep top edge pinned when anchored to top
+            f.origin.y -= delta
+        }
         if let vis = NSScreen.main?.visibleFrame {
             if f.maxY > vis.maxY - 12 {
                 f.origin.y = max(vis.minY + 12, vis.maxY - 12 - f.size.height)
+            }
+            if f.minY < vis.minY + 12 {
+                f.origin.y = vis.minY + 12
             }
         }
         if animated {
@@ -1250,6 +1288,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         config = cfg
         armedMenuItem.state = (cfg.armed ?? false) ? .on : .off
         autoDictateMenuItem.state = (cfg.autoDictate ?? false) ? .on : .off
+        if let anchor = cfg.windowAnchor, ["top-left", "top-right", "bottom-left", "bottom-right"].contains(anchor) {
+            let changed = anchor != windowAnchor
+            windowAnchor = anchor
+            for (k, mi) in anchorMenuItems { mi.state = (k == anchor) ? .on : .off }
+            if !hasPositionedInitial || changed {
+                hasPositionedInitial = true
+                DispatchQueue.main.async { self.snapToAnchor(anchor, animated: changed) }
+            }
+        }
         updateAgentBadge(cfg.agentStatus ?? "idle")
         if let u = cfg.lastUserMessage, !u.isEmpty {
             setYouText(u, animate: false)
@@ -1285,47 +1332,101 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         }
     }
 
+    func rebuildAttachBar() {
+        for v in attachBar.arrangedSubviews {
+            attachBar.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        for item in attachedImages {
+            let wrap = NSView()
+            wrap.wantsLayer = true
+            wrap.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                wrap.widthAnchor.constraint(equalToConstant: 50),
+                wrap.heightAnchor.constraint(equalToConstant: 50)
+            ])
+
+            let iv = NSImageView(image: item.image)
+            iv.imageScaling = .scaleProportionallyUpOrDown
+            iv.wantsLayer = true
+            iv.layer?.cornerRadius = 8
+            iv.layer?.masksToBounds = true
+            iv.layer?.borderWidth = 0.8
+            iv.layer?.borderColor = NSColor(white: 1.0, alpha: 0.28).cgColor
+            iv.translatesAutoresizingMaskIntoConstraints = false
+            wrap.addSubview(iv)
+            NSLayoutConstraint.activate([
+                iv.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+                iv.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -4),
+                iv.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 4),
+                iv.bottomAnchor.constraint(equalTo: wrap.bottomAnchor)
+            ])
+
+            let rm = NSButton(title: "✕", target: self, action: #selector(removeAttachmentById(_:)))
+            rm.identifier = NSUserInterfaceItemIdentifier(item.id)
+            rm.isBordered = false
+            rm.wantsLayer = true
+            rm.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.75).cgColor
+            rm.layer?.cornerRadius = 8
+            rm.font = .systemFont(ofSize: 9, weight: .bold)
+            rm.contentTintColor = .white
+            rm.translatesAutoresizingMaskIntoConstraints = false
+            wrap.addSubview(rm)
+            NSLayoutConstraint.activate([
+                rm.widthAnchor.constraint(equalToConstant: 16),
+                rm.heightAnchor.constraint(equalToConstant: 16),
+                rm.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+                rm.topAnchor.constraint(equalTo: wrap.topAnchor)
+            ])
+
+            attachBar.addArrangedSubview(wrap)
+        }
+        attachScroll.isHidden = attachedImages.isEmpty
+        resizeWindowToFit(animated: true)
+    }
+
     func attachImage(_ img: NSImage, label: String) {
         guard let tiff = img.tiffRepresentation,
               let rep = NSBitmapImageRep(data: tiff),
               let png = rep.representation(using: .png, properties: [:]) else { return }
-        let outPath = "/tmp/voice_agent_attach_\(Int(Date().timeIntervalSince1970 * 1000)).png"
+        let id = UUID().uuidString
+        let outPath = "/tmp/voice_agent_attach_\(id).png"
         do {
             try png.write(to: URL(fileURLWithPath: outPath))
-            if let old = attachedImagePath { try? FileManager.default.removeItem(atPath: old) }
-            attachedImagePath = outPath
-            attachThumb.image = img
-            let pxW = Int(img.size.width), pxH = Int(img.size.height)
-            attachLabel.stringValue = "\(label) (\(pxW)×\(pxH))"
-            attachBar.isHidden = false
-            resizeWindowToFit(animated: true)
+            attachedImages.append((id: id, path: outPath, image: img, label: label))
+            rebuildAttachBar()
         } catch {}
     }
 
-    @objc func clearAttachment() {
-        if let old = attachedImagePath { try? FileManager.default.removeItem(atPath: old) }
-        attachedImagePath = nil
-        attachThumb.image = nil
-        attachBar.isHidden = true
-        resizeWindowToFit(animated: true)
+    @objc func removeAttachmentById(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        if let idx = attachedImages.firstIndex(where: { $0.id == id }) {
+            let removed = attachedImages.remove(at: idx)
+            try? FileManager.default.removeItem(atPath: removed.path)
+            rebuildAttachBar()
+        }
     }
 
     @objc func pickImageFile() {
         let openPanel = NSOpenPanel()
         openPanel.canChooseFiles = true
         openPanel.canChooseDirectories = false
-        openPanel.allowsMultipleSelection = false
+        openPanel.allowsMultipleSelection = true
         openPanel.allowedContentTypes = [.image]
-        if openPanel.runModal() == .OK, let url = openPanel.url, let img = NSImage(contentsOf: url) {
-            attachImage(img, label: url.lastPathComponent)
+        if openPanel.runModal() == .OK {
+            for url in openPanel.urls {
+                if let img = NSImage(contentsOf: url) {
+                    attachImage(img, label: url.lastPathComponent)
+                }
+            }
         }
     }
 
     @objc func sendReply() {
         if speech.isListening { speech.stop() }
         let text = replyView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let imgPath = attachedImagePath
-        guard (!text.isEmpty || imgPath != nil), let url = URL(string: "\(baseURL)/api/send-prompt") else { return }
+        let paths = attachedImages.map { $0.path }
+        guard (!text.isEmpty || !paths.isEmpty), let url = URL(string: "\(baseURL)/api/send-prompt") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -1334,14 +1435,26 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
             "targetApp": "Antigravity",
             "submit": true
         ]
-        if let ip = imgPath { payload["imagePath"] = ip }
+        if !paths.isEmpty { payload["imagePaths"] = paths }
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         URLSession.shared.dataTask(with: req).resume()
         replyView.string = ""
-        attachedImagePath = nil
-        attachThumb.image = nil
-        attachBar.isHidden = true
+        attachedImages.removeAll()
+        rebuildAttachBar()
         updateReplyHeight(animated: true)
+    }
+
+    @objc func selectAnchor(_ sender: NSMenuItem) {
+        guard let anchor = sender.representedObject as? String else { return }
+        windowAnchor = anchor
+        for (k, mi) in anchorMenuItems { mi.state = (k == anchor) ? .on : .off }
+        snapToAnchor(anchor, animated: true)
+        guard let url = URL(string: "\(baseURL)/api/config") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["windowAnchor": anchor])
+        URLSession.shared.dataTask(with: req).resume()
     }
 
     func pushToggleConfig(armed: Bool, autoDictate: Bool) {

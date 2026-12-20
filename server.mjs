@@ -86,6 +86,7 @@ function defaultConfig() {
   return {
     armed: false,
     autoDictate: false,
+    windowAnchor: 'bottom-right',
     agentStatus: 'idle',
     lastAgent: 'antigravity',
     lastUserMessage: '',
@@ -463,14 +464,17 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = JSON.parse(await readBody(req));
       const text = String(body.text || '').trim();
-      const imagePath = typeof body.imagePath === 'string' && fs.existsSync(body.imagePath) ? body.imagePath : null;
+      const rawPaths = Array.isArray(body.imagePaths)
+        ? body.imagePaths
+        : (typeof body.imagePath === 'string' ? [body.imagePath] : []);
+      const imagePaths = rawPaths.filter(p => typeof p === 'string' && fs.existsSync(p));
       const requested = String(body.targetApp || 'auto').replace(/[^a-zA-Z0-9 ._-]/g, '');
       const submit = body.submit !== false;
-      if (!text && !imagePath) return sendJson(res, 400, { ok: false, error: 'Empty prompt and no image' });
+      if (!text && imagePaths.length === 0) return sendJson(res, 400, { ok: false, error: 'Empty prompt and no images' });
 
       setDictation(false);
-      const summaryText = text || '[Image attached]';
-      config.lastUserMessage = (imagePath && text ? `[Image] ${text}` : summaryText).slice(0, 1000);
+      const imgTag = imagePaths.length > 0 ? `[${imagePaths.length} image${imagePaths.length > 1 ? 's' : ''}]` : '';
+      config.lastUserMessage = (imgTag && text ? `${imgTag} ${text}` : (text || imgTag)).slice(0, 1000);
       saveConfig(config);
       broadcast('user_msg', { text: config.lastUserMessage, ts: Date.now() });
 
@@ -508,13 +512,13 @@ const server = http.createServer(async (req, res) => {
           await new Promise(r => execFile(path.join(__dirname, 'click_send'), ['--focus-input'], { timeout: 3000 }, () => r()));
           await new Promise(r => setTimeout(r, 120));
 
-          if (imagePath) {
-            const safePath = escapeAppleScript(imagePath);
+          for (const imgPath of imagePaths) {
+            const safePath = escapeAppleScript(imgPath);
             await runOsa(`set the clipboard to (read (POSIX file "${safePath}") as «class PNGf»)`);
             await new Promise(r => setTimeout(r, 100));
             await runOsa(pasteCmd);
-            await new Promise(r => setTimeout(r, 450));
-            try { fs.unlinkSync(imagePath); } catch {}
+            await new Promise(r => setTimeout(r, 420));
+            try { fs.unlinkSync(imgPath); } catch {}
           }
 
           if (text) {
@@ -553,7 +557,7 @@ const server = http.createServer(async (req, res) => {
           broadcast('log', { level: 'error', msg });
         }
       })();
-      return sendJson(res, 200, { ok: true, targetApp, hasImage: !!imagePath });
+      return sendJson(res, 200, { ok: true, targetApp, imageCount: imagePaths.length });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }

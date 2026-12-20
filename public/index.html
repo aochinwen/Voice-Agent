@@ -485,6 +485,15 @@
       </div>
     </div>
     <div class="header-actions">
+      <label class="pill" title="Pin the Voice Agent floating window's starting corner.">
+        <span>Position</span>
+        <select id="anchorSelect" style="width:auto;padding:2px 6px;font-size:0.78rem;">
+          <option value="bottom-right">Bottom Right</option>
+          <option value="top-right">Top Right</option>
+          <option value="bottom-left">Bottom Left</option>
+          <option value="top-left">Top Left</option>
+        </select>
+      </label>
       <label class="pill" title="When ON, triggers macOS Dictation automatically when a connected agent finishes responding.">
         <input type="checkbox" id="autoDictateToggle">
         <span>Auto-Dictate</span>
@@ -828,6 +837,7 @@
     function renderAll() {
       $('armedToggle').checked = !!state.config.armed;
       $('autoDictateToggle').checked = !!state.config.autoDictate;
+      $('anchorSelect').value = state.config.windowAnchor || 'bottom-right';
       renderPresets();
       renderDeck();
       renderButtonEditor();
@@ -1064,6 +1074,10 @@
     $('autoDictateToggle').onchange = (e) => {
       state.config.autoDictate = e.target.checked;
       saveConfig(state.config.autoDictate ? 'Auto-Dictate ON' : 'Auto-Dictate OFF');
+    };
+    $('anchorSelect').onchange = (e) => {
+      state.config.windowAnchor = e.target.value;
+      saveConfig('HUD pinned to ' + e.target.options[e.target.selectedIndex].text);
     };
     $('tabDeck').onclick = () => setTab('deck');
     $('tabAgents').onclick = () => setTab('agents');
