@@ -1,0 +1,13 @@
+# macOS & editor noise
+.DS_Store
+
+# Personal / runtime state
+config.json
+last_hook_payload.json
+
+# Compiled native binaries & app bundle (rebuilt via ./build.sh)
+hid_bridge
+click_send
+send_enter
+double_ctrl
+*.app/
