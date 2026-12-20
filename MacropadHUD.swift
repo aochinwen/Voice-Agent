@@ -3,6 +3,7 @@ import Foundation
 import AVFoundation
 import Speech
 import QuartzCore
+import UniformTypeIdentifiers
 
 struct ButtonCfg: Codable {
     var id: String
@@ -106,6 +107,7 @@ class HUDPanel: NSPanel {
 
 class ReplyTextView: NSTextView {
     var onSubmit: (() -> Void)?
+    var onImagePaste: ((NSImage) -> Void)?
 
     override func keyDown(with event: NSEvent) {
         if (event.keyCode == 36 || event.keyCode == 76) && !event.modifierFlags.contains(.shift) {
@@ -113,6 +115,24 @@ class ReplyTextView: NSTextView {
             return
         }
         super.keyDown(with: event)
+    }
+
+    override func paste(_ sender: Any?) {
+        let pb = NSPasteboard.general
+        // 1. Direct image on clipboard (screenshots, Copy Image)
+        if let img = NSImage(pasteboard: pb) {
+            onImagePaste?(img)
+            return
+        }
+        // 2. Copied image file URL from Finder
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           let first = urls.first,
+           ["png", "jpg", "jpeg", "webp", "gif", "heic", "tiff"].contains(first.pathExtension.lowercased()),
+           let img = NSImage(contentsOf: first) {
+            onImagePaste?(img)
+            return
+        }
+        super.paste(sender)
     }
 }
 
@@ -459,10 +479,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     var desiredRespH: CGFloat = 70
 
     let replyBubble = LiquidBubbleView(cornerRadius: 18, tint: NSColor(white: 0.10, alpha: 0.56), border: NSColor(white: 1.0, alpha: 0.28))
+    let attachBar = NSStackView()
+    let attachThumb = NSImageView()
+    let attachLabel = NSTextField(labelWithString: "Image attached")
+    var attachedImagePath: String? = nil
     let replyScroll = NSScrollView()
     let replyView = ReplyTextView()
     var replyHeightConstraint: NSLayoutConstraint?
     var desiredReplyH: CGFloat = 34
+    let attachBtn = NSButton(title: "📎", target: nil, action: nil)
     let sendBtn = NSButton(title: "↑", target: nil, action: nil)
 
     var maxResponseHeight: CGFloat {
@@ -736,13 +761,55 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         stack.addArrangedSubview(responseBubble)
         responseBubble.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28).isActive = true
 
-        // 3. Current User Reply bubble (dynamic to exact row count, max 140px)
+        // 3. Current User Reply bubble (dynamic to exact row count + Cmd+V image attachment preview)
         replyBubble.translatesAutoresizingMaskIntoConstraints = false
+        let replyOuter = NSStackView()
+        replyOuter.orientation = .vertical
+        replyOuter.alignment = .leading
+        replyOuter.spacing = 6
+        replyOuter.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 6)
+        replyOuter.translatesAutoresizingMaskIntoConstraints = false
+
+        // Image attachment preview bar (hidden until an image is pasted/attached)
+        attachBar.orientation = .horizontal
+        attachBar.alignment = .centerY
+        attachBar.spacing = 8
+        attachBar.isHidden = true
+
+        attachThumb.imageScaling = .scaleProportionallyUpOrDown
+        attachThumb.wantsLayer = true
+        attachThumb.layer?.cornerRadius = 6
+        attachThumb.layer?.masksToBounds = true
+        attachThumb.layer?.borderWidth = 0.75
+        attachThumb.layer?.borderColor = NSColor(white: 1.0, alpha: 0.25).cgColor
+        attachThumb.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            attachThumb.widthAnchor.constraint(equalToConstant: 44),
+            attachThumb.heightAnchor.constraint(equalToConstant: 44)
+        ])
+
+        attachLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
+        attachLabel.textColor = NSColor(white: 0.88, alpha: 0.92)
+
+        let attachSpacer = NSView()
+        attachSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let clearAttachBtn = NSButton(title: "✕", target: self, action: #selector(clearAttachment))
+        clearAttachBtn.isBordered = false
+        clearAttachBtn.font = .systemFont(ofSize: 11, weight: .bold)
+        clearAttachBtn.contentTintColor = NSColor(white: 0.8, alpha: 0.85)
+        clearAttachBtn.toolTip = "Remove attached image"
+
+        attachBar.addArrangedSubview(attachThumb)
+        attachBar.addArrangedSubview(attachLabel)
+        attachBar.addArrangedSubview(attachSpacer)
+        attachBar.addArrangedSubview(clearAttachBtn)
+        replyOuter.addArrangedSubview(attachBar)
+
         let replyRow = NSStackView()
         replyRow.orientation = .horizontal
         replyRow.alignment = .bottom
         replyRow.spacing = 6
-        replyRow.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 6)
         replyRow.translatesAutoresizingMaskIntoConstraints = false
 
         replyScroll.hasVerticalScroller = true
@@ -754,13 +821,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         replyHeightConstraint = rh
         replyScroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        replyView.frame = NSRect(x: 0, y: 0, width: bubbleWidth - 60, height: 34)
+        replyView.frame = NSRect(x: 0, y: 0, width: bubbleWidth - 92, height: 34)
         replyView.minSize = NSSize(width: 0, height: 34)
         replyView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         replyView.isVerticallyResizable = true
         replyView.isHorizontallyResizable = false
         replyView.autoresizingMask = [.width]
-        replyView.textContainer?.containerSize = NSSize(width: bubbleWidth - 60, height: CGFloat.greatestFiniteMagnitude)
+        replyView.textContainer?.containerSize = NSSize(width: bubbleWidth - 92, height: CGFloat.greatestFiniteMagnitude)
         replyView.textContainer?.widthTracksTextView = true
         replyView.isEditable = true
         replyView.isSelectable = true
@@ -772,7 +839,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         replyView.textContainerInset = NSSize(width: 4, height: 6)
         replyView.delegate = self
         replyView.onSubmit = { [weak self] in self?.sendReply() }
+        replyView.onImagePaste = { [weak self] img in self?.attachImage(img, label: "Pasted image") }
         replyScroll.documentView = replyView
+
+        attachBtn.isBordered = false
+        attachBtn.font = .systemFont(ofSize: 14)
+        attachBtn.contentTintColor = NSColor(white: 0.85, alpha: 0.9)
+        attachBtn.toolTip = "Attach image (or press ⌘V to paste)"
+        attachBtn.target = self
+        attachBtn.action = #selector(pickImageFile)
+        attachBtn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            attachBtn.widthAnchor.constraint(equalToConstant: 24),
+            attachBtn.heightAnchor.constraint(equalToConstant: 28)
+        ])
 
         sendBtn.wantsLayer = true
         sendBtn.isBordered = false
@@ -789,13 +869,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         ])
 
         replyRow.addArrangedSubview(replyScroll)
+        replyRow.addArrangedSubview(attachBtn)
         replyRow.addArrangedSubview(sendBtn)
-        replyBubble.addSubview(replyRow)
+        replyOuter.addArrangedSubview(replyRow)
+        replyBubble.addSubview(replyOuter)
         NSLayoutConstraint.activate([
-            replyRow.leadingAnchor.constraint(equalTo: replyBubble.leadingAnchor),
-            replyRow.trailingAnchor.constraint(equalTo: replyBubble.trailingAnchor),
-            replyRow.topAnchor.constraint(equalTo: replyBubble.topAnchor),
-            replyRow.bottomAnchor.constraint(equalTo: replyBubble.bottomAnchor)
+            replyOuter.leadingAnchor.constraint(equalTo: replyBubble.leadingAnchor),
+            replyOuter.trailingAnchor.constraint(equalTo: replyBubble.trailingAnchor),
+            replyOuter.topAnchor.constraint(equalTo: replyBubble.topAnchor),
+            replyOuter.bottomAnchor.constraint(equalTo: replyBubble.bottomAnchor),
+            attachBar.widthAnchor.constraint(equalTo: replyOuter.widthAnchor, constant: -14),
+            replyRow.widthAnchor.constraint(equalTo: replyOuter.widthAnchor, constant: -14)
         ])
         stack.addArrangedSubview(replyBubble)
         replyBubble.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28).isActive = true
@@ -890,7 +974,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
 
     func resizeWindowToFit(animated: Bool) {
         let issueH: CGFloat = issueBanner.isHidden ? 0 : 36
-        let totalH = 12 + 28 + issueH + 8 + desiredYouH + 8 + desiredRespH + 8 + (desiredReplyH + 12) + 14
+        let attachH: CGFloat = attachBar.isHidden ? 0 : 50
+        let totalH = 12 + 28 + issueH + 8 + desiredYouH + 8 + desiredRespH + 8 + (desiredReplyH + 12 + attachH) + 14
         let screenMax = (NSScreen.main?.visibleFrame.height ?? 900) - 48
         let desiredH = min(screenMax, max(180, ceil(totalH)))
         var f = panel.frame
@@ -1166,21 +1251,62 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         }
     }
 
+    func attachImage(_ img: NSImage, label: String) {
+        guard let tiff = img.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return }
+        let outPath = "/tmp/voice_agent_attach_\(Int(Date().timeIntervalSince1970 * 1000)).png"
+        do {
+            try png.write(to: URL(fileURLWithPath: outPath))
+            if let old = attachedImagePath { try? FileManager.default.removeItem(atPath: old) }
+            attachedImagePath = outPath
+            attachThumb.image = img
+            let pxW = Int(img.size.width), pxH = Int(img.size.height)
+            attachLabel.stringValue = "\(label) (\(pxW)×\(pxH))"
+            attachBar.isHidden = false
+            resizeWindowToFit(animated: true)
+        } catch {}
+    }
+
+    @objc func clearAttachment() {
+        if let old = attachedImagePath { try? FileManager.default.removeItem(atPath: old) }
+        attachedImagePath = nil
+        attachThumb.image = nil
+        attachBar.isHidden = true
+        resizeWindowToFit(animated: true)
+    }
+
+    @objc func pickImageFile() {
+        let openPanel = NSOpenPanel()
+        openPanel.canChooseFiles = true
+        openPanel.canChooseDirectories = false
+        openPanel.allowsMultipleSelection = false
+        openPanel.allowedContentTypes = [.image]
+        if openPanel.runModal() == .OK, let url = openPanel.url, let img = NSImage(contentsOf: url) {
+            attachImage(img, label: url.lastPathComponent)
+        }
+    }
+
     @objc func sendReply() {
         if speech.isListening { speech.stop() }
         let text = replyView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let url = URL(string: "\(baseURL)/api/send-prompt") else { return }
+        let imgPath = attachedImagePath
+        guard (!text.isEmpty || imgPath != nil), let url = URL(string: "\(baseURL)/api/send-prompt") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "text": text,
             "targetApp": "Antigravity",
             "submit": true
         ]
+        if let ip = imgPath { payload["imagePath"] = ip }
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         URLSession.shared.dataTask(with: req).resume()
         replyView.string = ""
+        attachedImagePath = nil
+        attachThumb.image = nil
+        attachBar.isHidden = true
         updateReplyHeight(animated: true)
     }
 

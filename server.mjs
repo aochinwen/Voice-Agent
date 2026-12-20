@@ -463,23 +463,34 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = JSON.parse(await readBody(req));
       const text = String(body.text || '').trim();
+      const imagePath = typeof body.imagePath === 'string' && fs.existsSync(body.imagePath) ? body.imagePath : null;
       const requested = String(body.targetApp || 'auto').replace(/[^a-zA-Z0-9 ._-]/g, '');
       const submit = body.submit !== false;
-      if (!text) return sendJson(res, 400, { ok: false, error: 'Empty prompt' });
+      if (!text && !imagePath) return sendJson(res, 400, { ok: false, error: 'Empty prompt and no image' });
 
       setDictation(false);
-      config.lastUserMessage = text.slice(0, 1000);
+      const summaryText = text || '[Image attached]';
+      config.lastUserMessage = (imagePath && text ? `[Image] ${text}` : summaryText).slice(0, 1000);
       saveConfig(config);
       broadcast('user_msg', { text: config.lastUserMessage, ts: Date.now() });
 
-      // Put text on clipboard safely via pbcopy (handles quotes, newlines, unicode)
-      await new Promise((resolve, reject) => {
-        const pb = spawn('pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] });
-        pb.on('error', reject);
-        pb.on('exit', () => resolve());
-        pb.stdin.write(text, 'utf8');
-        pb.stdin.end();
+      const runOsa = (script) => new Promise((resolve, reject) => {
+        execFile('osascript', ['-e', script], { timeout: 8000 }, (err, out, stderr) => {
+          if (err) reject(new Error((stderr || err.message).trim()));
+          else resolve(out);
+        });
       });
+
+      const pasteCmd = [
+        `tell application "System Events"`,
+        `  set fp to first application process whose frontmost is true`,
+        `  try`,
+        `    click menu item "Paste" of menu "Edit" of menu bar 1 of fp`,
+        `  on error`,
+        `    key code 9 using command down`,
+        `  end try`,
+        `end tell`
+      ].join('\n');
 
       const resolveApp = () => new Promise((resolve) => {
         if (requested && requested !== 'auto' && requested !== 'Antigravity') return resolve(requested);
@@ -490,57 +501,59 @@ const server = http.createServer(async (req, res) => {
       });
 
       const targetApp = await resolveApp();
-      // Activate target app, focus Message input (for Antigravity IDE), then paste
-      execFile('osascript', ['-e', `tell application "${targetApp}" to activate`], { timeout: 5000 }, () => {
-        setTimeout(() => {
-          execFile(path.join(__dirname, 'click_send'), ['--focus-input'], { timeout: 3000 }, () => {
-            const pasteScript = [
-              `delay 0.12`,
-              `tell application "System Events"`,
-              `  set fp to first application process whose frontmost is true`,
-              `  try`,
-              `    click menu item "Paste" of menu "Edit" of menu bar 1 of fp`,
-              `  on error`,
-              `    key code 9 using command down`,
-              `  end try`,
-              `end tell`
-            ].join('\n');
+      (async () => {
+        try {
+          await runOsa(`tell application "${targetApp}" to activate`);
+          await new Promise(r => setTimeout(r, 250));
+          await new Promise(r => execFile(path.join(__dirname, 'click_send'), ['--focus-input'], { timeout: 3000 }, () => r()));
+          await new Promise(r => setTimeout(r, 120));
 
-            execFile('osascript', ['-e', pasteScript], { timeout: 8000 }, (err, _out, stderr) => {
-              if (err) {
-                const msg = `Send to ${targetApp} failed: ${(stderr || err.message).trim()}`;
-                console.error(msg);
-                broadcast('log', { level: 'error', msg });
-                return;
-              }
-              if (!submit) {
-                const msg = `Pasted prompt to ${targetApp}: "${text.slice(0, 60)}"`;
+          if (imagePath) {
+            const safePath = escapeAppleScript(imagePath);
+            await runOsa(`set the clipboard to (read (POSIX file "${safePath}") as «class PNGf»)`);
+            await new Promise(r => setTimeout(r, 100));
+            await runOsa(pasteCmd);
+            await new Promise(r => setTimeout(r, 450));
+            try { fs.unlinkSync(imagePath); } catch {}
+          }
+
+          if (text) {
+            await new Promise((resolve, reject) => {
+              const pb = spawn('pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+              pb.on('error', reject);
+              pb.on('exit', () => resolve());
+              pb.stdin.write(text, 'utf8');
+              pb.stdin.end();
+            });
+            await new Promise(r => setTimeout(r, 80));
+            await runOsa(pasteCmd);
+            await new Promise(r => setTimeout(r, 280));
+          }
+
+          if (submit) {
+            execFile(path.join(__dirname, 'click_send'), [], { timeout: 4000 }, (e2, stdout, stderr2) => {
+              if (!e2) {
+                const detail = (stdout || '').trim();
+                const msg = `${detail || 'Clicked Send'} in ${targetApp}: "${config.lastUserMessage.slice(0, 60)}"`;
                 console.log(msg);
                 broadcast('log', { level: 'info', msg });
                 return;
               }
-              setTimeout(() => {
-                execFile(path.join(__dirname, 'click_send'), [], { timeout: 4000 }, (e2, stdout, stderr2) => {
-                  if (!e2) {
-                    const detail = (stdout || '').trim();
-                    const msg = `${detail || 'Clicked Send'} in ${targetApp}: "${text.slice(0, 60)}"`;
-                    console.log(msg);
-                    broadcast('log', { level: 'info', msg });
-                    return;
-                  }
-                  console.log(`click_send miss (${(stderr2 || e2.message).trim()}), using Enter fallback`);
-                  execFile('osascript', ['-e', 'tell application "System Events" to key code 36'], () => {
-                    const msg = `Sent prompt (Enter fallback) to ${targetApp}: "${text.slice(0, 60)}"`;
-                    console.log(msg);
-                    broadcast('log', { level: 'info', msg });
-                  });
-                });
-              }, 300);
+              console.log(`click_send miss (${(stderr2 || e2.message).trim()}), using Enter fallback`);
+              execFile('osascript', ['-e', 'tell application "System Events" to key code 36'], () => {
+                const msg = `Sent prompt (Enter fallback) to ${targetApp}: "${config.lastUserMessage.slice(0, 60)}"`;
+                console.log(msg);
+                broadcast('log', { level: 'info', msg });
+              });
             });
-          });
-        }, 250);
-      });
-      return sendJson(res, 200, { ok: true, targetApp });
+          }
+        } catch (err) {
+          const msg = `Send to ${targetApp} failed: ${err.message}`;
+          console.error(msg);
+          broadcast('log', { level: 'error', msg });
+        }
+      })();
+      return sendJson(res, 200, { ok: true, targetApp, hasImage: !!imagePath });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }

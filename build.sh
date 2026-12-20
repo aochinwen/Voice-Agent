@@ -37,7 +37,7 @@ cat > "Voice Agent.app/Contents/Info.plist" <<'EOF'
 EOF
 
 swiftc -O MacropadHUD.swift -o "Voice Agent.app/Contents/MacOS/Voice Agent" \
-  -framework Cocoa -framework AVFoundation -framework Speech -framework QuartzCore
+  -framework Cocoa -framework AVFoundation -framework Speech -framework QuartzCore -framework UniformTypeIdentifiers
 
 chmod +x notify_agent.py build.sh
 echo "Done! Run 'node server.mjs' and 'open \"Voice Agent.app\"' to start."
